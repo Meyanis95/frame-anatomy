@@ -1,0 +1,99 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-mono: 'SFMono-Regular', 'Menlo', 'Consolas', 'Liberation Mono', monospace;
+  /* single committed dark palette — this is a terminal-adjacent debugger tool */
+  --color-bg: #0b0e14;
+  --color-panel: #11151f;
+  --color-panel2: #161b28;
+  --color-edge: #232a3b;
+  --color-ink: #c8d1e0;
+  --color-dim: #7d8aa0;
+  --color-faint: #4a5568;
+  --color-accent: #7aa2f7;
+  --color-good: #9ece6a;
+  --color-bad: #f7768e;
+  --color-warn: #e0af68;
+  --color-state: #565f89;
+  --color-hl: #283457;
+}
+
+html {
+  background: var(--color-bg);
+}
+body {
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+/* ---- the walk ---- */
+:root {
+  --font-prose: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  /* one hue per frame, kept away from the pass / fail / warn colours */
+  --f0: #7aa2f7;
+  --f1: #bb9af7;
+  --f2: #7dcfff;
+  --f3: #ff9e64;
+  --f4: #73daca;
+  --f5: #f5a9c8;
+  --t-key: #bb9af7;
+  --t-msg: #7dcfff;
+  --t-proof: #ff9e64;
+}
+.prose-text {
+  font-family: var(--font-prose);
+}
+
+/* hex bytes: tones change with the step, so every change animates */
+.hx {
+  padding: 0 2px;
+  cursor: crosshair;
+  transition: color 0.35s ease, background-color 0.35s ease, opacity 0.35s ease;
+}
+.hx-dim {
+  color: var(--color-faint);
+}
+.hx-hover {
+  background: #3b4a7a !important;
+  color: #fff !important;
+  opacity: 1 !important;
+}
+.t-focus {
+  color: #fff;
+  background: color-mix(in srgb, var(--color-accent) 38%, transparent);
+}
+.t-f0 { color: var(--f0); background: color-mix(in srgb, var(--f0) 15%, transparent); }
+.t-f1 { color: var(--f1); background: color-mix(in srgb, var(--f1) 15%, transparent); }
+.t-f2 { color: var(--f2); background: color-mix(in srgb, var(--f2) 15%, transparent); }
+.t-f3 { color: var(--f3); background: color-mix(in srgb, var(--f3) 15%, transparent); }
+.t-f4 { color: var(--f4); background: color-mix(in srgb, var(--f4) 15%, transparent); }
+.t-f5 { color: var(--f5); background: color-mix(in srgb, var(--f5) 15%, transparent); }
+.t-key { color: #fff; background: color-mix(in srgb, var(--t-key) 45%, transparent); }
+.t-msg { color: #fff; background: color-mix(in srgb, var(--t-msg) 38%, transparent); }
+.t-proof { color: #fff; background: color-mix(in srgb, var(--t-proof) 42%, transparent); }
+.t-cut {
+  color: var(--color-bad);
+  opacity: 0.5;
+  text-decoration: line-through;
+}
+
+/* a step card fades in when the step changes */
+@keyframes step-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.step-in {
+  animation: step-in 0.25s ease-out;
+}
+/* the approval lamps */
+.lamp {
+  transition: background-color 0.4s ease, border-color 0.4s ease, box-shadow 0.4s ease, color 0.4s ease;
+}
+.lamp-on {
+  box-shadow: 0 0 18px -4px var(--color-good);
+}
+@media (prefers-reduced-motion: reduce) {
+  .hx, .lamp { transition: none; }
+  .step-in { animation: none; }
+}
