@@ -4,7 +4,7 @@
  * A proof frame asserts a claim (verifier, key, msg) and carries the proof.
  * What a browser can say depends on the verifier:
  *  - SECP256K1_VERIFIER: fully evaluated here (the spec's `secp256k1_verifier`).
- *  - LEANSPHINCS_VERIFIER: input shape is checked; the hash-based verification
+ *  - LEANSPHINCS_VERIFIER: input shape is checked (40-byte key, 40-byte msg); the hash-based verification
  *    itself is NOT implemented here, so the claim is reported as unverified.
  *  - any other target: a contract verifier, run by a node in the pure context.
  *    It reads no state, but it needs the contract's code, which we do not have.
@@ -97,11 +97,13 @@ export function secp256k1Verifier(input: Uint8Array): { ok: boolean; checks: Che
 /** Shape checks of `leansphincs_verifier(input)`; the signature itself is not verified here. */
 export function leansphincsShape(input: Uint8Array): { ok: boolean; checks: Check[] } {
   const checks: Check[] = [];
-  const total = 2 + C.LEANSPHINCS_KEY_LENGTH + 32 + C.LEANSPHINCS_PROOF_LENGTH;
+  const k = C.LEANSPHINCS_KEY_LENGTH;
+  const m = C.LEANSPHINCS_MSG_LENGTH;
+  const total = 2 + k + m + C.LEANSPHINCS_PROOF_LENGTH;
   const a = input.length === total;
-  checks.push({ label: `input is ${total} bytes: 2 + key(36) + msg(32) + signature(5646)`, ok: a, detail: `${input.length} bytes` });
-  const b = input[0] === 36 && input[1] === 32;
-  checks.push({ label: 'length bytes are k = 36, m = 32', ok: b, detail: `k = ${input[0]}, m = ${input[1]}` });
+  checks.push({ label: `input is ${total} bytes: 2 + key(${k}) + msg(${m}) + signature(${C.LEANSPHINCS_PROOF_LENGTH})`, ok: a, detail: `${input.length} bytes` });
+  const b = input[0] === k && input[1] === m;
+  checks.push({ label: `length bytes are k = ${k}, m = ${m}`, ok: b, detail: `k = ${input[0]}, m = ${input[1]}` });
   return { ok: a && b, checks };
 }
 
@@ -141,7 +143,20 @@ export function findClaim(verdicts: ProofVerdict[], verifier: Uint8Array, resolv
   );
 }
 
-/** The 66-byte claim the default code and set-delegate test for: 0x2020 || leftpad32(account) || sig_hash. */
-export function defaultCodeClaim(account: Uint8Array, sigHash32: Uint8Array): Uint8Array {
-  return concatBytes(new Uint8Array([32, 32]), leftPad32(account), sigHash32);
+/**
+ * `proves_key(tx, verifier, key)`: the proof frame, if any, that proves under
+ * `verifier` a claim with `key` and the signature hash of 32 or 40 bytes as
+ * its msg. This is the test the default code makes for an account's key.
+ */
+export function provesKey(verdicts: ProofVerdict[], verifier: Uint8Array, key: Uint8Array, sigHash40: Uint8Array): ProofVerdict | null {
+  for (const m of [32, 40]) {
+    const hit = findClaim(verdicts, verifier, concatBytes(new Uint8Array([key.length, m]), key, sigHash40.subarray(0, m)));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** `account_key(account)` for an account without code: SECP256K1_VERIFIER and its left-padded address. */
+export function codelessAccountKey(account: Uint8Array): { verifier: Uint8Array; key: Uint8Array } {
+  return { verifier: SECP256K1_VERIFIER, key: leftPad32(account) };
 }

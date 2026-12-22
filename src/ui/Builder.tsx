@@ -17,10 +17,12 @@ import {
   secp256k1ProofFrame,
   selfVerify,
   setDelegateFrame,
+  setKeyFrame,
   signDemo,
 } from '../core/build';
 import { describeFlags, type Frame, type FrameTx } from '../core/frametx';
 import { MODE, MODE_NAMES } from '../core/specs';
+import { leftPad32, SECP256K1_VERIFIER } from '../core/verifiers';
 import { parseAmount } from './model';
 
 interface Props {
@@ -201,9 +203,15 @@ export function Builder({ tx, onChange }: Props) {
         <Btn onClick={() => insertProof(secp256k1ProofFrame(DEMO_SPONSOR))} title="a secp256k1 claim of the demo sponsor over the signature hash">
           proof: sponsor
         </Btn>
-        <Btn onClick={() => append(selfVerify())}>self_verify</Btn>
-        <Btn onClick={() => append(onlyVerify())}>only_verify</Btn>
-        <Btn onClick={() => append(pay(DEMO_SPONSOR))}>pay</Btn>
+        <Btn onClick={() => append(selfVerify())} title="VERIFY, flags 0x3, on the sender: the only approval the public mempool admits">
+          verify: execution + payment
+        </Btn>
+        <Btn onClick={() => append(onlyVerify())} title="VERIFY, flags 0x2, on the sender">
+          verify: execution
+        </Btn>
+        <Btn onClick={() => append(pay(DEMO_SPONSOR))} title="VERIFY, flags 0x1, on the demo sponsor">
+          verify: payment (sponsor)
+        </Btn>
         <Btn onClick={() => append(expiryFrame(BigInt(Math.floor(Date.now() / 1000) + 3600)))} title="expires one hour from now">
           expiry
         </Btn>
@@ -211,6 +219,12 @@ export function Builder({ tx, onChange }: Props) {
         <Btn onClick={() => append(frame({ mode: MODE.DEFAULT, target: DEMO_SPONSOR, limits: limits(30_000n) }))}>DEFAULT call</Btn>
         <Btn onClick={() => append(setDelegateFrame(DEMO_SPONSOR))} title="SET_DELEGATE_SELECTOR || delegate, to the sender itself">
           set-delegate
+        </Btn>
+        <Btn
+          onClick={() => append(setKeyFrame(SECP256K1_VERIFIER, leftPad32(DEMO_SPONSOR)))}
+          title="SET_KEY_SELECTOR || SECP256K1_VERIFIER || the demo sponsor's address, to the sender itself; add 'proof: sponsor' to prove the new key"
+        >
+          set-key
         </Btn>
       </div>
       <div className="flex gap-2 items-center flex-wrap">

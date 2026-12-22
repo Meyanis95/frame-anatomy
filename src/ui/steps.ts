@@ -8,7 +8,7 @@
 import { bytesToHex } from '../core/bytes';
 import { findNode, resolvedTarget, type DecodedFrameTx, type FrameTx } from '../core/frametx';
 import type { Span } from '../core/rlp';
-import { frameSpecies, isExpiryFrame, isSetDelegateFrame, scopeOf, targetsSender, type Evaluation, type RuleRow } from '../core/rules';
+import { defaultCodeOp, frameSpecies, isExpiryFrame, scopeOf, targetsSender, type Evaluation, type RuleRow } from '../core/rules';
 import { APPROVE_EXECUTION, APPROVE_PAYMENT, MODE, MODE_NAMES } from '../core/specs';
 
 export const STAGES = [
@@ -135,6 +135,9 @@ const ROW_PATHS: Record<string, string> = {
   'chain-id': 'tx.chainId',
   'fee-covers': 'tx.fees',
   'payer-balance': 'tx.fees',
+  'fee-range': 'tx.fees',
+  'sender-balance': 'tx.fees',
+  'pending-slot': 'tx.sender',
 };
 
 /** The field a rule row is about, for highlighting its bytes on hover. */
@@ -161,7 +164,10 @@ function frameText(tx: FrameTx, i: number): string {
   const f = tx.frames[i]!;
   if (isExpiryFrame(f)) return 'Reverts once block.timestamp passes its 8-byte deadline, which invalidates the transaction.';
   if (f.mode === MODE.VERIFY) return 'Runs the target as a STATICCALL. All it can do is APPROVE, within its flags. If it reverts, the transaction is invalid.';
-  if (isSetDelegateFrame(tx, f)) return 'On an account without code, this writes a permanent, ECDSA-disabled delegation to the given address.';
+  const op = defaultCodeOp(tx, f);
+  if (op === 'set-delegate') return 'If the sender runs the default code, this writes an ECDSA-disabled delegation to the given address: the account moves to that wallet.';
+  if (op === 'set-key') return 'If the sender runs the default code, this stores a new verifier and key for the account. The first time, it also turns the ECDSA key off for good.';
+  if (op === 'vouch') return 'If the sender runs the default code, this vouches for one ecRecover signature of the account, for the rest of the transaction.';
   if (f.mode === MODE.SENDER)
     return `Called with caller = tx.sender, which needs sender_approved. The only mode that may carry value.${f.flags & 4 ? ' Atomic: it succeeds or fails with the next frame.' : ''}`;
   if (f.mode === MODE.DEFAULT) return 'Called by ENTRY_POINT with no special authority: a deploy before the payer is set, a post-operation after.';
@@ -272,7 +278,7 @@ export function buildWalk(decoded: DecodedFrameTx, evaluation: Evaluation): Walk
     id: 'sighash.elide',
     stage: 'sighash',
     title: proofIdx.length > 0 ? 'The proofs are cut out before hashing' : 'Nothing to cut: the whole transaction is signed',
-    text: proofIdx.length > 0 ? 'A signature cannot sign itself, so each proof is replaced by its length. The struck bytes are not signed.' : 'No proof frame, so the bytes hashed are exactly the bytes on the left.',
+    text: proofIdx.length > 0 ? 'A signature cannot sign itself, so each proof is replaced by its 4-byte length and its frame is flagged as elided. The struck bytes are not signed.' : 'No proof frame, so the bytes hashed are exactly the bytes on the left.',
     anchor: 'signature-hash',
     marks: proofIdx.flatMap((i) => mark(`tx.frames[${i}].data.proof`, 'cut', 'proof bytes: not signed')),
     dim: false,
@@ -339,15 +345,15 @@ export function buildWalk(decoded: DecodedFrameTx, evaluation: Evaluation): Walk
       stage: 'frames',
       title: `Frame ${i}: ${MODE_NAMES[f.mode] ?? 'invalid mode'} · ${frameSpecies(tx, f)}`,
       text: frameText(tx, i),
-      anchor: isExpiryFrame(f) ? 'expiry-verifier-frame' : isSetDelegateFrame(tx, f) ? 'set-delegate-operation' : 'mode',
+      anchor: isExpiryFrame(f) ? 'expiry-verifier-frame' : defaultCodeOp(tx, f) ? `${defaultCodeOp(tx, f)}-operation` : 'mode',
       marks: mark(`tx.frames[${i}]`, frameTone(i), `frame ${i}`),
       rows: take(
         (r) =>
           r.id === `verify-${i}` ||
           r.id === `expiry-${i}` ||
           r.id === `set-delegate-${i}` ||
-          (r.id === 'deploy-installs' && evaluation.prefix?.deployIndex === i) ||
-          (r.id === 'paymaster' && evaluation.prefix?.payIndex === i) ||
+          r.id === `set-key-${i}` ||
+          r.id === `vouch-${i}` ||
           (r.id === 'sender-approved' && orphan && approvals.findIndex((a) => a.problem !== null) === i),
       ),
       view: { kind: 'program', current: i, end: false },
@@ -368,7 +374,7 @@ export function buildWalk(decoded: DecodedFrameTx, evaluation: Evaluation): Walk
     id: 'gas.limits',
     stage: 'gas',
     title: 'The gas a block must reserve',
-    text: 'Intrinsic cost, plus every frame\'s execution and state limits, with a floor of 64 gas per encoded frame byte.',
+    text: 'Intrinsic cost, plus every frame\'s execution and state limits, with a floor of 64 gas per encoded frame byte (48 for the proof of a protocol verifier).',
     anchor: 'gas-accounting',
     marks: all.flatMap((i) => mark(`tx.frames[${i}].limits`, frameTone(i), `limits of frame ${i}`)),
     rows: take((r) => r.group === 'gas' && r.id !== 'fee-covers'),
@@ -389,10 +395,12 @@ export function buildWalk(decoded: DecodedFrameTx, evaluation: Evaluation): Walk
   push({
     id: 'txhash.bind',
     stage: 'txhash',
-    title: 'The proofs come back to make the transaction hash',
-    text: 'The signature hash ignores the proofs, so it cannot name a transaction. This hash binds it to them. Nothing signs it.',
+    title: 'The transaction hash is the signature hash',
+    text: proofIdx.length > 0
+      ? 'A wallet knows it before any proof exists, and swapping a proof for another of the same length does not change it. Peers need to tell such variants apart, so they announce the payload hash: keccak256 of the exact bytes.'
+      : 'It is the 32-byte signature hash. Peers announce the payload hash instead: keccak256 of the exact bytes.',
     anchor: 'transaction-hash',
-    marks: proofIdx.flatMap((i) => mark(`tx.frames[${i}].data.proof`, 'proof', `proof of frame ${i}`)),
+    marks: proofIdx.flatMap((i) => mark(`tx.frames[${i}].data.proof`, 'proof', `proof of frame ${i}: only the payload hash covers it`)),
     dim: false,
     view: { kind: 'txhash' },
   });
@@ -401,11 +409,11 @@ export function buildWalk(decoded: DecodedFrameTx, evaluation: Evaluation): Walk
   push({
     id: 'verdict.mempool',
     stage: 'verdict',
-    title: evaluation.prefix ? `Public mempool: the prefix is "${evaluation.prefix.shape}"` : 'Public mempool: no recognized validation prefix',
-    text: 'A mempool node simulates only the frames up to the payer, for free, so it accepts four shapes within a gas budget. Failing here means not propagated, not invalid.',
-    anchor: 'public-mempool-recognized-validation-prefixes',
+    title: evaluation.prefix ? 'Public mempool: the sender approves and pays in one frame' : 'Public mempool: not the admitted prefix',
+    text: 'A mempool node simulates the frames up to the payer for free, so it admits one shape only: proofs, an optional deadline, then the sender approving execution and payment. Failing here means not propagated, not invalid.',
+    anchor: 'structural-rules',
     marks: evaluation.prefix ? frameMarks(all.filter((i) => i <= evaluation.prefix!.endIndex)) : [],
-    rows: take((r) => r.group === 'mempool' || r.id === 'trace-rules' || r.id === 'deploy-installs' || r.id === 'paymaster'),
+    rows: take((r) => r.group === 'mempool' || r.id === 'trace-rules' || r.id === 'sender-balance' || r.id === 'pending-slot'),
     view: { kind: 'mempool' },
   });
   push({
@@ -422,7 +430,7 @@ export function buildWalk(decoded: DecodedFrameTx, evaluation: Evaluation): Walk
     stage: 'verdict',
     title: 'The verdict',
     text: 'Click a stage to go back to it.',
-    anchor: 'acceptance-algorithm',
+    anchor: 'mempool',
     rows: take(() => true),
     view: { kind: 'verdict' },
   });

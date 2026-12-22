@@ -3,7 +3,7 @@
  * pure function of the transaction bytes; `feeBudget` additionally needs the
  * including block's two base fees.
  */
-import { bytesEqual } from './bytes';
+import { bytesEqual, bytesToHex } from './bytes';
 import { encodeFrame, tryParseClaim, type Frame, type FrameTx } from './frametx';
 import { CONSTANTS as C, MODE } from './specs';
 
@@ -36,10 +36,28 @@ export function valueCost(tx: FrameTx, f: Frame): bigint {
   return f.value > 0n && f.target !== null && !bytesEqual(f.target, tx.sender) ? C.TX_VALUE_COST : 0n;
 }
 
+/**
+ * The proof bytes the floor prices at PROOF_FLOOR_GAS_PER_BYTE: the proof of a
+ * proof frame whose `target` is a protocol verifier this EIP defines. Such a
+ * verifier accepts one length and only a valid proof, so the bytes cannot
+ * carry arbitrary data. A contract verifier's proof stays at the full rate.
+ */
+export function floorProofBytes(f: Frame): number {
+  if (f.mode !== MODE.PROOF || f.target === null) return 0;
+  const target = bytesToHex(f.target);
+  if (target !== C.SECP256K1_VERIFIER && target !== C.LEANSPHINCS_VERIFIER) return 0;
+  const c = tryParseClaim(f.data);
+  return 'error' in c ? 0 : c.proof.length;
+}
+
 export interface FrameGas {
   index: number;
   /** len(rlp(frame)): what the floor prices */
   encodedBytes: number;
+  /** of those, the protocol-verifier proof bytes priced at the lower floor rate */
+  floorProofBytes: number;
+  /** frame_floor_gas */
+  floorGas: bigint;
   dataTokens: bigint;
   dataCost: bigint;
   valueCost: bigint;
@@ -56,13 +74,18 @@ export interface GasBreakdown {
   sumExecution: bigint;
   sumState: bigint;
   standardGasLimit: bigint;
+  /** sum of len(rlp(frame)) */
   contentBytes: bigint;
+  /** of contentBytes, the protocol-verifier proof bytes at PROOF_FLOOR_GAS_PER_BYTE */
+  proofFloorBytes: bigint;
   calldataFloorGas: bigint;
   maxGas: bigint;
   floorBinds: boolean;
   /** max(intrinsic + sum execution, floor): what EIP-7825 caps */
   executionCapTerm: bigint;
   withinTxMaxGas: boolean;
+  /** max_gas <= TX_MAX_TOTAL_GAS_LIMIT (EIP-8037) */
+  withinTxMaxTotalGas: boolean;
   blobGas: bigint;
   /** block-level reservations, per dimension */
   executionReservation: bigint;
@@ -72,9 +95,13 @@ export interface GasBreakdown {
 export function gasBreakdown(tx: FrameTx): GasBreakdown {
   const frames: FrameGas[] = tx.frames.map((f, index) => {
     const dataTokens = frameDataTokens(f);
+    const encodedBytes = encodeFrame(f).length;
+    const proofBytes = floorProofBytes(f);
     return {
       index,
-      encodedBytes: encodeFrame(f).length,
+      encodedBytes,
+      floorProofBytes: proofBytes,
+      floorGas: C.FLOOR_GAS_PER_BYTE * BigInt(encodedBytes - proofBytes) + C.PROOF_FLOOR_GAS_PER_BYTE * BigInt(proofBytes),
       dataTokens,
       dataCost: C.STANDARD_TOKEN_COST * dataTokens,
       valueCost: valueCost(tx, f),
@@ -90,7 +117,8 @@ export function gasBreakdown(tx: FrameTx): GasBreakdown {
   const sumState = sum(tx.frames.map((f) => f.limits.state));
   const standardGasLimit = intrinsic + sumExecution + sumState;
   const contentBytes = BigInt(frames.reduce((n, f) => n + f.encodedBytes, 0));
-  const calldataFloorGas = C.FRAME_TX_INTRINSIC_COST + C.FLOOR_GAS_PER_BYTE * contentBytes;
+  const proofFloorBytes = BigInt(frames.reduce((n, f) => n + f.floorProofBytes, 0));
+  const calldataFloorGas = C.FRAME_TX_INTRINSIC_COST + sum(frames.map((f) => f.floorGas));
   const floorSide = calldataFloorGas + sumState;
   const maxGas = standardGasLimit > floorSide ? standardGasLimit : floorSide;
   const execSide = intrinsic + sumExecution;
@@ -106,11 +134,13 @@ export function gasBreakdown(tx: FrameTx): GasBreakdown {
     sumState,
     standardGasLimit,
     contentBytes,
+    proofFloorBytes,
     calldataFloorGas,
     maxGas,
     floorBinds: floorSide > standardGasLimit,
     executionCapTerm,
     withinTxMaxGas: executionCapTerm <= C.TX_MAX_GAS_LIMIT,
+    withinTxMaxTotalGas: maxGas <= C.TX_MAX_TOTAL_GAS_LIMIT,
     blobGas: BigInt(tx.blobVersionedHashes.length) * C.GAS_PER_BLOB,
     executionReservation: executionCapTerm,
     stateReservation: sumState,

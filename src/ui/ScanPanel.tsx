@@ -6,9 +6,9 @@ import { scanBytecode, type ScanContext, type ScanResult } from '../core/scan';
 const CONTEXTS: { key: ScanContext; label: string; blurb: string }[] = [
   {
     key: 'validation',
-    label: 'validation prefix',
+    label: "sender's VERIFY frame",
     blurb:
-      'code a VERIFY or deploy frame reaches before payer is set. Public-mempool policy: a banned opcode gets the transaction rejected by mempool nodes, not by consensus.',
+      "code the sender's VERIFY frame runs. Public-mempool policy: a listed opcode gets the transaction rejected by mempool nodes, not by consensus. State changes are the exception: any VERIFY frame is a STATICCALL, so they invalidate the transaction.",
   },
   {
     key: 'pure',

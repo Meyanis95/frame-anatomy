@@ -5,7 +5,7 @@
 import type { ReactNode } from 'react';
 import { bytesToHex } from '../core/bytes';
 import { findNode, type DecodedFrameTx } from '../core/frametx';
-import { frameSpecies, isAtomic, scopeOf, type Evaluation, type PrefixShape } from '../core/rules';
+import { frameSpecies, isAtomic, isExpiryFrame, scopeOf, type Evaluation } from '../core/rules';
 import { MODE, MODE_NAMES, SCOPE_NAMES, SPEC_PIN, specUrl } from '../core/specs';
 import type { ProofVerdict } from '../core/verifiers';
 import { FieldTree } from './FieldTree';
@@ -112,8 +112,8 @@ function ElisionView({ decoded, evaluation, onPath }: ViewProps) {
               <span className="w-16 shrink-0" />
               <span className="text-faint w-14 shrink-0">signed</span>
               <Box cls="text-ink border-accent/50">claim · {claimLen}B</Box>
-              <Box cls="text-accent border-accent/50">{p.claim.proof.length}</Box>
-              <span className="text-faint">the proof became its length</span>
+              <Box cls="text-accent border-accent/50">uint32 {p.claim.proof.length} · 4B</Box>
+              <span className="text-faint">the proof became its length, and flags gains ELIDED_FLAG (0x40)</span>
             </div>
           </div>
         );
@@ -153,10 +153,10 @@ function SigHashView({ evaluation }: ViewProps) {
       </div>
       <div className="flex gap-4 flex-wrap mt-1 text-dim">
         <span>
-          <span className="text-accent">■</span> sig_hash · 32 bytes · what secp256k1 signs, and what the default code looks for
+          <span className="text-accent">■</span> sig_hash · 32 bytes · what secp256k1 signs, and the transaction hash
         </span>
         <span>
-          <span className="text-[var(--f1)]">■</span> 8 more bytes · sig_hash_40 is all 40
+          <span className="text-[var(--f1)]">■</span> 8 more bytes · sig_hash_40 is all 40 · what leanSPHINCS signs
         </span>
       </div>
     </div>
@@ -241,7 +241,7 @@ function ProofView({ step, evaluation, onPath }: ViewProps) {
           </div>
           <div className={line} onMouseEnter={() => onPath(`${data}.proof`)}>
             <span style={{ color: 'var(--t-proof)' }}>proof · {p.claim.proof.length}B</span>
-            <span className="text-dim">not signed, not visible to other frames, priced at 16 gas per byte</span>
+            <span className="text-dim">not signed, not visible to other frames, priced by length alone: 16 gas per byte</span>
           </div>
         </>
       ) : (
@@ -353,36 +353,38 @@ function ProgramView({ step, walk, decoded, evaluation, onGo, onPath }: ViewProp
 
 // ---------- 7. tx hash ----------
 
-function TxHashView({ evaluation, onPath }: ViewProps) {
+function TxHashView({ decoded, evaluation, onPath }: ViewProps) {
   const h = evaluation.hashes;
   if ('error' in h) return <div className="text-bad">no signature hash, so no transaction hash either: {h.error}</div>;
-  const arrow = <div className="text-faint pl-4">↓ keccak256</div>;
+  const proofBytes = evaluation.proofs.reduce((n, p) => n + (p.claim?.proof.length ?? 0), 0);
   return (
     <div onMouseLeave={() => onPath(null)}>
-      {h.proofDigests.length === 0 && <div className="text-dim mb-2">No proof frames: the witness hash is keccak256 of nothing.</div>}
-      {h.proofDigests.map((d, i) => {
-        const frame = evaluation.proofs[i]?.frameIndex ?? i;
-        return (
-          <div key={i} className="mb-2 cursor-crosshair" onMouseEnter={() => onPath(`tx.frames[${frame}].data.proof`)}>
-            <Box cls="text-ink" style={{ borderColor: 'var(--t-proof)' }}>
-              proof of frame {frame} · {evaluation.proofs[i]?.claim?.proof.length ?? 0}B
-            </Box>
-            {arrow}
-            <Hash label={`digest ${i}`} value={bytesToHex(d)} />
-          </div>
-        );
-      })}
-      {h.proofDigests.length > 0 && <div className="text-faint pl-4">↓ concatenate, then keccak256</div>}
-      <Hash label="witness_hash" value={bytesToHex(h.witnessHash)} note="one digest per proof frame, in order" />
-      <div className="flex items-center gap-2 flex-wrap text-dim mt-3">
+      <div className="flex items-center gap-2 flex-wrap text-dim">
+        <Box>signing preimage · {h.preimage.length}B</Box>
+        <span className="text-faint">→ shake256(·, 40)[:32] →</span>
+      </div>
+      <div className="rounded border border-accent/50 bg-hl/40 px-3 py-2 mt-1">
+        <div className="text-dim">
+          tx_hash <span className="text-faint">· equal to sig_hash · JSON-RPC, receipts and logs use it</span>
+        </div>
+        <div className="text-accent break-all text-[15px]">{bytesToHex(h.txHash)}</div>
+      </div>
+      <div className="flex items-center gap-2 flex-wrap text-dim mt-4 cursor-crosshair" onMouseEnter={() => onPath('raw')}>
         <Box>0x06</Box>
         <span>||</span>
-        <Box>rlp([ sig_hash, witness_hash ])</Box>
+        <Box>payload, proofs included · {decoded.raw.length - 1}B</Box>
+        <span className="text-faint">→ keccak256 →</span>
       </div>
-      {arrow}
-      <div className="rounded border border-accent/50 bg-hl/40 px-3 py-2 mt-1">
-        <div className="text-dim">tx_hash</div>
-        <div className="text-accent break-all text-[15px]">{bytesToHex(h.txHash)}</div>
+      <div className="rounded border border-edge px-3 py-2 mt-1">
+        <div className="text-dim">
+          payload_hash <span className="text-faint">· peers announce, request and track the transaction by it</span>
+        </div>
+        <div className="text-ink break-all text-[15px]">{bytesToHex(h.payloadHash)}</div>
+      </div>
+      <div className="text-faint mt-3 max-w-[46rem]">
+        {proofBytes > 0
+          ? `Replace any of the ${proofBytes} proof bytes with another valid proof of the same length: tx_hash stays, payload_hash changes. One variant may carry an invalid proof, so a node never treats two payloads as the same on the strength of tx_hash alone.`
+          : 'With no proof frame, nothing is elided: both hashes cover the same bytes, one with SHAKE256 and one with Keccak-256.'}
       </div>
     </div>
   );
@@ -390,33 +392,29 @@ function TxHashView({ evaluation, onPath }: ViewProps) {
 
 // ---------- 8. verdict ----------
 
-const SHAPES: { shape: PrefixShape; blurb: string }[] = [
-  { shape: 'self_verify', blurb: 'the sender validates and pays' },
-  { shape: 'deploy + self_verify', blurb: 'deploy the account, then it validates and pays' },
-  { shape: 'only_verify + pay', blurb: 'the sender validates, someone else pays' },
-  { shape: 'deploy + only_verify + pay', blurb: 'deploy, validate, someone else pays' },
-];
-
 function MempoolView({ decoded, evaluation, mempoolControls, onPath }: ViewProps) {
   const prefix = evaluation.prefix;
   const { tx } = decoded;
+  const slots = [
+    { label: 'PROOF frames', blurb: 'any number, protocol verifiers only', on: prefix !== null && evaluation.proofs.every((p) => p.kind !== 'contract') },
+    { label: 'expiry verifier', blurb: 'optional deadline', on: prefix !== null },
+    { label: 'VERIFY · flags 0x3 · tx.sender', blurb: 'the sender approves execution and payment', on: prefix !== null },
+  ];
   return (
     <div>
-      <Heading>the four shapes a public mempool recognizes</Heading>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-        {SHAPES.map(({ shape, blurb }) => {
-          const hit = prefix?.shape === shape;
-          return (
-            <div key={shape} className={`rounded border px-2 py-1 ${hit ? 'border-good/60 bg-good/10' : 'border-edge opacity-60'}`}>
-              <div className={hit ? 'text-good' : 'text-dim'}>
-                {hit ? '✓ ' : ''}
-                {shape}
-              </div>
-              <div className="text-faint">{blurb}</div>
+      <Heading>the one prefix a public mempool admits</Heading>
+      <div className="flex items-stretch gap-1 flex-wrap">
+        {slots.map((slot, n) => (
+          <div key={slot.label} className="flex items-center gap-1">
+            {n > 0 && <span className="text-faint">→</span>}
+            <div className={`rounded border px-2 py-1 ${slot.on ? 'border-good/60 bg-good/10' : 'border-edge opacity-70'}`}>
+              <div className={slot.on ? 'text-good' : 'text-dim'}>{slot.label}</div>
+              <div className="text-faint">{slot.blurb}</div>
             </div>
-          );
-        })}
+          </div>
+        ))}
       </div>
+      <div className="text-faint mt-1">not admitted: deployment before approval, a separate payer, contract verifiers.</div>
       {!prefix && <div className="text-warn mt-2">{evaluation.prefixReason}.</div>}
       <Heading>this transaction</Heading>
       <div className="flex items-center gap-1 flex-wrap" onMouseLeave={() => onPath(null)}>
@@ -427,7 +425,8 @@ function MempoolView({ decoded, evaluation, mempoolControls, onPath }: ViewProps
               className="rounded border px-2 py-[2px] cursor-crosshair"
               style={{ borderColor: frameColor(i), color: frameColor(i), opacity: prefix && i > prefix.endIndex ? 0.5 : 1 }}
             >
-              {i} {frameSpecies(tx, f)}
+              {i} {isExpiryFrame(f) ? 'expiry' : (MODE_NAMES[f.mode] ?? 'invalid')}
+              {f.mode === MODE.VERIFY && !isExpiryFrame(f) ? ` 0x${f.flags.toString(16)}` : ''}
             </span>
             {prefix && i === prefix.endIndex && <span className="text-good px-1">◂ prefix ends · payer set</span>}
           </span>
@@ -475,8 +474,8 @@ function VerdictView({ walk, evaluation, onGo, onPath }: ViewProps) {
       {!('error' in h) && (
         <>
           <Heading>hashes</Heading>
-          <Hash label="sig_hash" value={bytesToHex(h.sigHash)} />
-          <Hash label="tx_hash" value={bytesToHex(h.txHash)} />
+          <Hash label="tx_hash" value={bytesToHex(h.txHash)} note="equal to sig_hash" />
+          <Hash label="payload_hash" value={bytesToHex(h.payloadHash)} note="what peers announce" />
         </>
       )}
       <details className="mt-4">

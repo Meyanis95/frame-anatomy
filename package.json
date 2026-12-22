@@ -1,7 +1,7 @@
 {
   "name": "frame-anatomy",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Byte-exact anatomy of EIP-8141 frame transactions (type 0x06): decode, check and hash every byte, entirely in the browser.",
   "scripts": {

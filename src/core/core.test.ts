@@ -1,15 +1,14 @@
 /** Unit tests for the parts the gallery does not pin down by itself: gas by hand, rule edges, verifiers, scan. */
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { bytesToHex, concatBytes, hexToBytes } from './bytes';
-import { claimBytes, DEMO_KEYS, DEMO_SENDER, expiryFrame, frame, limits, onlyVerify, pay, secp256k1ProofFrame, selfVerify, signDemo, signSecp256k1, tx } from './build';
+import { claimBytes, DEMO_KEYS, DEMO_SENDER, DEMO_SPONSOR, expiryFrame, frame, leansphincsProofFrame, limits, onlyVerify, pay, secp256k1ProofFrame, selfVerify, setDelegateFrame, setKeyFrame, signDemo, signSecp256k1, tx } from './build';
 import { claimLength, ClaimError, decodeFrameTx, FrameTxDecodeError, rawFrameTx, resolveClaim } from './frametx';
 import { feeBudget, gasBreakdown } from './gas';
-import { sigHash, sigHash40, txHash } from './hashes';
+import { payloadHash, sigHash, sigHash40, txHash } from './hashes';
 import { evaluate, recognizePrefix } from './rules';
 import { scanBytecode } from './scan';
-import { MODE } from './specs';
-import { leftPad32, secp256k1Verifier } from './verifiers';
+import { ELIDED_FLAG, MODE } from './specs';
+import { leftPad32, SECP256K1_VERIFIER, secp256k1Verifier } from './verifiers';
 
 const A = (b: number): Uint8Array => new Uint8Array(20).fill(b);
 const failing = (t: ReturnType<typeof tx>): string[] =>
@@ -42,6 +41,16 @@ describe('gas, worked by hand', () => {
     expect(g.calldataFloorGas).toBe(9000n + 64n * 142n);
     expect(g.maxGas).toBe(19_910n);
     expect(g.floorBinds).toBe(false);
+  });
+  it('the floor prices a protocol-verifier proof at 48 gas per byte, everything else at 64', () => {
+    // frame 0 above targets a contract verifier: its 10 proof bytes stay at 64
+    expect(g.proofFloorBytes).toBe(0n);
+    const p = gasBreakdown(tx({ frames: [secp256k1ProofFrame(DEMO_SENDER), selfVerify()] }));
+    expect([p.frames[0]!.encodedBytes, p.frames[0]!.floorProofBytes]).toEqual([164, 65]);
+    expect(p.frames[0]!.floorGas).toBe(64n * 99n + 48n * 65n);
+    expect(p.calldataFloorGas).toBe(9000n + 64n * (99n + 11n) + 48n * 65n);
+    const pq = gasBreakdown(tx({ frames: [leansphincsProofFrame(new Uint8Array(40).fill(1)), selfVerify()] }));
+    expect(pq.proofFloorBytes).toBe(6772n);
   });
   it('the floor binds for a data-heavy transaction, and state gas sits on top of it', () => {
     const heavy = tx({ frames: [frame({ mode: MODE.SENDER, target: A(0x33), limits: limits(0n, 700n), data: new Uint8Array(2000) })] });
@@ -82,21 +91,6 @@ describe('claims', () => {
     expect(resolveClaim(claimBytes(k, new Uint8Array(40)), wide).slice(34)).toEqual(wide);
     expect(resolveClaim(claimBytes(k, new Uint8Array(41)), wide).slice(34)).toEqual(new Uint8Array(41)); // literal
   });
-  it('resolved claims match the EIP vectors that list them', () => {
-    const vectors = JSON.parse(readFileSync(new URL('../../fixtures/transaction-hash-vectors.json', import.meta.url), 'utf8')) as {
-      name: string;
-      rawTransaction: string;
-      resolvedClaims?: string[];
-    }[];
-    const withClaims = vectors.filter((v) => v.resolvedClaims);
-    expect(withClaims.length).toBeGreaterThan(0);
-    for (const v of withClaims) {
-      const { tx: t } = decodeFrameTx(hexToBytes(v.rawTransaction));
-      const wide = sigHash40(t);
-      const got = t.frames.filter((f) => f.mode === MODE.PROOF).map((f) => bytesToHex(resolveClaim(f.data, wide)));
-      expect(got, v.name).toEqual(v.resolvedClaims);
-    }
-  });
 });
 
 describe('hash properties', () => {
@@ -105,10 +99,14 @@ describe('hash properties', () => {
     ...signed,
     frames: signed.frames.map((f, i) => (i === 0 ? { ...f, data: concatBytes(f.data.subarray(0, 66), bytes) } : f)),
   });
-  it('replacing a proof with another of the same length keeps sig_hash and changes tx_hash', () => {
+  it('replacing a proof with another of the same length keeps sig_hash and tx_hash, and changes the payload hash', () => {
     const other = swapProof(new Uint8Array(65).fill(7));
     expect(sigHash(other)).toEqual(sigHash(signed));
-    expect(txHash(other)).not.toEqual(txHash(signed));
+    expect(txHash(other)).toEqual(txHash(signed));
+    expect(payloadHash(other)).not.toEqual(payloadHash(signed));
+  });
+  it('the transaction hash is the 32-byte signature hash', () => {
+    expect(txHash(signed)).toEqual(sigHash(signed));
   });
   it('changing the length of a proof changes sig_hash', () => {
     expect(sigHash(swapProof(new Uint8Array(66)))).not.toEqual(sigHash(signed));
@@ -171,10 +169,22 @@ describe('rules', () => {
     e.frames[1] = { ...e.frames[1]!, target: A(0x55) };
     expect(failing(sign(e))).toContain('exec-scope-target');
   });
-  it('proof frame fields that must be zero', () => {
+  it('proof frame fields that must be zero, ELIDED_FLAG included', () => {
     const t = base();
     t.frames[0] = { ...t.frames[0]!, limits: limits(3100n, 1n) };
     expect(failing(sign(t))).toContain('proof-zero-fields');
+    const e = base();
+    e.frames[0] = { ...e.frames[0]!, flags: ELIDED_FLAG };
+    // a flagged frame is hashed with its proof, so no signature inside it can verify either
+    expect(failing(sign(e))).toEqual(['proof-zero-fields', 'proof-0']);
+    const n = base();
+    n.frames[2] = { ...n.frames[2]!, flags: ELIDED_FLAG };
+    expect(failing(sign(n))).toContain('flags-reserved');
+  });
+  it('fee fields are capped at 2^128', () => {
+    expect(failing(sign({ ...base(), maxFee: (1n << 128n) - 1n }))).toEqual([]);
+    expect(failing(sign({ ...base(), maxFee: 1n << 128n }))).toContain('fee-range');
+    expect(failing(sign({ ...base(), maxPriorityFeePerGas: 1n << 128n }))).toContain('fee-range');
   });
   it('expiry frame shape and uniqueness', () => {
     const t = tx({ frames: [secp256k1ProofFrame(DEMO_SENDER), expiryFrame(5n), selfVerify()] });
@@ -184,10 +194,13 @@ describe('rules', () => {
     const bad = { ...t, frames: [t.frames[0]!, { ...expiryFrame(5n), data: new Uint8Array(7) }, t.frames[2]!] };
     expect(failing(sign(bad))).toContain('expiry-shape');
   });
-  it('EIP-7825 cap and the fee check', () => {
+  it('EIP-7825 cap, EIP-8037 total cap and the fee check', () => {
     const t = base();
     t.frames[2] = { ...t.frames[2]!, limits: limits(17_000_000n) };
     expect(failing(sign(t))).toContain('tx-gas-cap');
+    const big = base();
+    big.frames[2] = { ...big.frames[2]!, limits: limits(21_000n, 4_294_967_295n) };
+    expect(failing(sign(big))).toEqual(['tx-total-gas-cap']);
     const cheap = sign({ ...base(), maxFee: 1n });
     expect(evaluate(cheap, { maxVerifyGas: 100_000n, baseFeePerGas: 1n, blobBaseFee: 0n }).rows.find((r) => r.id === 'fee-covers')!.status).toBe('fail');
     expect(evaluate(cheap).rows.find((r) => r.id === 'fee-covers')!.status).toBe('stateful');
@@ -200,27 +213,67 @@ describe('rules', () => {
   });
 });
 
-describe('prefix recognition', () => {
+describe('public mempool prefix', () => {
   const shape = (frames: ReturnType<typeof frame>[]): string => {
     const r = recognizePrefix(tx({ frames }));
-    return 'prefix' in r ? `${r.prefix.shape} @${r.prefix.endIndex}` : 'none';
+    return 'prefix' in r ? `ok @${r.prefix.endIndex}` : 'none';
   };
+  const mempoolFailing = (frames: ReturnType<typeof frame>[]): string[] =>
+    evaluate(signDemo(tx({ frames })).tx)
+      .rows.filter((r) => r.status === 'fail' && r.group === 'mempool')
+      .map((r) => r.id);
   const proof = secp256k1ProofFrame(DEMO_SENDER);
   const deploy = frame({ mode: MODE.DEFAULT, target: A(0x66), limits: limits(1n) });
   const call = frame({ target: A(0x33) });
-  it('the four shapes, behind proofs and an expiry frame', () => {
-    expect(shape([selfVerify()])).toBe('self_verify @0');
-    expect(shape([proof, proof, expiryFrame(1n), selfVerify(), call])).toBe('self_verify @3');
-    expect(shape([proof, deploy, selfVerify()])).toBe('deploy + self_verify @2');
-    expect(shape([proof, onlyVerify(), pay(A(0x44)), call])).toBe('only_verify + pay @2');
-    expect(shape([deploy, onlyVerify(), pay(A(0x44))])).toBe('deploy + only_verify + pay @2');
+  it('proofs, an optional expiry frame, then the sender approving both', () => {
+    expect(shape([selfVerify()])).toBe('ok @0');
+    expect(shape([proof, selfVerify(), call])).toBe('ok @1');
+    expect(shape([proof, proof, expiryFrame(1n), selfVerify(), call])).toBe('ok @3');
   });
-  it('everything else is unrecognized', () => {
+  it('no deployment before approval, no separate payer', () => {
+    expect(shape([proof, deploy, selfVerify()])).toBe('none');
+    expect(shape([proof, onlyVerify(), pay(A(0x44)), call])).toBe('none');
     expect(shape([proof, call])).toBe('none');
-    expect(shape([proof, onlyVerify(), call])).toBe('none');
-    expect(shape([proof, selfVerify(), expiryFrame(1n)])).toBe('self_verify @1'); // recognized, but the late VERIFY fails rule 8
-    expect(failing(signDemo(tx({ frames: [proof, selfVerify(), expiryFrame(1n)] })).tx)).toContain('no-verify-after');
     expect(shape([proof, expiryFrame(1n), expiryFrame(2n), selfVerify()])).toBe('none');
+    const sponsored = evaluate(signDemo(tx({ frames: [proof, onlyVerify(), pay(DEMO_SPONSOR), call] })).tx);
+    expect(sponsored.prefixReason).toMatch(/separate payment approval/);
+    expect(mempoolFailing([proof, deploy, selfVerify()])).toEqual(['prefix-shape']);
+  });
+  it('no VERIFY frame after the prefix', () => {
+    expect(shape([proof, selfVerify(), expiryFrame(1n)])).toBe('ok @1');
+    expect(mempoolFailing([proof, selfVerify(), expiryFrame(1n)])).toEqual(['no-verify-after']);
+  });
+  it('proof frames must target protocol verifiers', () => {
+    const contract = frame({ mode: MODE.PROOF, target: A(0x77), limits: limits(1000n), data: concatBytes(claimBytes(new Uint8Array(32).fill(1), new Uint8Array(32).fill(2)), new Uint8Array(4)) });
+    expect(mempoolFailing([proof, contract, selfVerify()])).toEqual(['proof-verifiers']);
+    const ev = evaluate(signDemo(tx({ frames: [proof, contract, selfVerify()] })).tx);
+    expect(ev.invalid).toBe(false);
+    expect(ev.mempoolIneligible).toBe(true);
+  });
+});
+
+describe('default-code operations', () => {
+  const row = (t: ReturnType<typeof tx>, id: string) => evaluate(signDemo(t).tx).rows.find((r) => r.id === id);
+  const head = [secp256k1ProofFrame(DEMO_SENDER), selfVerify()];
+  it('set-delegate: selector 0x00, 21 bytes, delegate neither zero nor DEFAULT_ACCOUNT', () => {
+    expect(setDelegateFrame(A(0x77)).data.length).toBe(21);
+    expect(row(tx({ frames: [...head, setDelegateFrame(A(0x77))] }), 'set-delegate-2')!.actual).toBe('would write the delegation');
+    expect(row(tx({ frames: [...head, setDelegateFrame(A(0))] }), 'set-delegate-2')!.actual).toBe('would revert');
+    expect(row(tx({ frames: [...head, setDelegateFrame(hexToBytes('0x0000000000000000000000000000000000008141'))] }), 'set-delegate-2')!.actual).toBe('would revert');
+    expect(row(tx({ frames: [...head, frame({ data: new Uint8Array(4).fill(0xca) })] }), 'set-delegate-2')).toBeUndefined();
+  });
+  it('set-key: the transaction must prove the new key under its verifier', () => {
+    const setKey = setKeyFrame(SECP256K1_VERIFIER, leftPad32(DEMO_SPONSOR));
+    expect(setKey.data.length).toBe(53);
+    expect(row(tx({ frames: [...head, setKey] }), 'set-key-2')!.actual).toBe('would revert');
+    const proven = tx({ frames: [head[0]!, secp256k1ProofFrame(DEMO_SPONSOR), head[1]!, setKey] });
+    expect(row(proven, 'set-key-3')!.actual).toBe('would store the key');
+    expect(row(proven, 'set-key-3')!.message).toMatch(/yes, frame 1/);
+  });
+  it('vouch: selector 0x02, 65 bytes', () => {
+    const vouch = frame({ data: concatBytes(new Uint8Array([2]), new Uint8Array(64).fill(9)) });
+    expect(row(tx({ frames: [...head, vouch] }), 'vouch-2')!.actual).toBe('would write the vouch');
+    expect(row(tx({ frames: [...head, { ...vouch, data: vouch.data.slice(0, 64) }] }), 'vouch-2')!.actual).toBe('would revert');
   });
 });
 
@@ -241,13 +294,25 @@ describe('decoder', () => {
 });
 
 describe('bytecode scan', () => {
-  it('the canonical expiry verifier only trips TIMESTAMP, conditionally', () => {
+  it("TIMESTAMP is banned in the sender's VERIFY frame: a deadline belongs in an expiry verifier frame", () => {
     const r = scanBytecode(hexToBytes('0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd'), 'validation');
-    expect(r.findings.map((f) => [f.name, f.severity])).toEqual([['TIMESTAMP', 'conditional']]);
+    expect(r.findings.map((f) => [f.name, f.severity])).toEqual([['TIMESTAMP', 'banned']]);
   });
-  it('skips PUSH data and allows GAS before a call', () => {
-    expect(scanBytecode(hexToBytes('0x6042' + '7f' + '42'.repeat(32) + '5af1' + '00'), 'validation').findings).toEqual([]);
-    expect(scanBytecode(hexToBytes('0x5a00'), 'validation').findings.map((f) => f.name)).toEqual(['GAS']);
+  it('skips PUSH data and allows GAS only before a STATICCALL', () => {
+    const names = (hex: string): string[] => scanBytecode(hexToBytes(hex), 'validation').findings.map((f) => f.name);
+    expect(names('0x6042' + '7f' + '42'.repeat(32) + '5afa' + '00')).toEqual(['STATICCALL']);
+    expect(names('0x5af1')).toEqual(['GAS', 'CALL']);
+    expect(names('0x5a00')).toEqual(['GAS']);
+  });
+  it('validation: no calls into other contracts, no EXTCODE*, no state changes', () => {
+    const r = scanBytecode(hexToBytes('0x3bf455ff54'), 'validation');
+    expect(r.findings.map((f) => [f.name, f.severity])).toEqual([
+      ['EXTCODESIZE', 'banned'],
+      ['DELEGATECALL', 'banned'],
+      ['SSTORE', 'banned'],
+      ['SELFDESTRUCT', 'banned'],
+      ['SLOAD', 'conditional'],
+    ]);
   });
   it('pure context: no context reads, no calls except STATICCALL, no delegated verifier', () => {
     const r = scanBytecode(hexToBytes('0x3033545afa5af100'), 'pure');

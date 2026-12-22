@@ -56,7 +56,7 @@ export function secp256k1ProofFrame(account: Uint8Array, msg: Uint8Array = new U
   });
 }
 
-/** A leanSPHINCS proof frame with a placeholder signature: right shape, not a real signature. */
+/** A leanSPHINCS proof frame (40-byte key, 40 zero bytes for the wide signature hash) with a placeholder signature: right shape, not a real signature. */
 export function leansphincsProofFrame(publicKey: Uint8Array): Frame {
   const signature = new Uint8Array(C.LEANSPHINCS_PROOF_LENGTH);
   for (let i = 0; i < signature.length; i++) signature[i] = (i * 31 + 7) & 0xff;
@@ -64,7 +64,7 @@ export function leansphincsProofFrame(publicKey: Uint8Array): Frame {
     mode: MODE.PROOF,
     target: LEANSPHINCS_VERIFIER,
     limits: limits(C.WARM_ACCESS_COST + C.LEANSPHINCS_VERIFY_GAS),
-    data: concatBytes(claimBytes(publicKey, new Uint8Array(32)), signature),
+    data: concatBytes(claimBytes(publicKey, new Uint8Array(C.LEANSPHINCS_MSG_LENGTH)), signature),
   });
 }
 
@@ -83,7 +83,17 @@ export function setDelegateFrame(delegate: Uint8Array, flags = 0): Frame {
     mode: MODE.SENDER,
     flags,
     limits: limits(15_000n, C.STATE_BYTES_PER_AUTH_BASE * C.CPSB),
-    data: concatBytes(hexToBytes(C.SET_DELEGATE_SELECTOR), delegate),
+    data: concatBytes(new Uint8Array([C.SET_DELEGATE_SELECTOR]), delegate),
+  });
+}
+
+/** SET_KEY_SELECTOR || verifier || key, to the sender itself. Budgets the indicator write and one fresh slot per stored word. */
+export function setKeyFrame(verifier: Uint8Array, key: Uint8Array): Frame {
+  const words = key.length <= 43 ? 2n : 3n;
+  return frame({
+    mode: MODE.SENDER,
+    limits: limits(80_000n, (C.STATE_BYTES_PER_AUTH_BASE + 64n * words) * C.CPSB),
+    data: concatBytes(new Uint8Array([C.SET_KEY_SELECTOR]), verifier, key),
   });
 }
 

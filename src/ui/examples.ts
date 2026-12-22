@@ -18,11 +18,13 @@ import {
   secp256k1ProofFrame,
   selfVerify,
   setDelegateFrame,
+  setKeyFrame,
   signDemo,
   tx,
 } from '../core/build';
 import { rawFrameTx, type Frame, type FrameTx } from '../core/frametx';
 import { ATOMIC_BATCH_FLAG, CONSTANTS as C, MODE } from '../core/specs';
+import { LEANSPHINCS_VERIFIER } from '../core/verifiers';
 
 export interface Example {
   id: string;
@@ -58,7 +60,8 @@ const call = (selector: string, ...words: Uint8Array[]): Uint8Array => concatByt
 const erc20Transfer = (to: Uint8Array, amount: bigint): Uint8Array => call('0xa9059cbb', to, u256(amount));
 const erc20Approve = (spender: Uint8Array, amount: bigint): Uint8Array => call('0x095ea7b3', spender, u256(amount));
 
-const LEAN_PK = new Uint8Array(36).map((_, i) => 0xa0 + (i % 16));
+/** A leanSPHINCS public key: 20-byte PK.seed || 20-byte PK.root. */
+const LEAN_PK = new Uint8Array(C.LEANSPHINCS_KEY_LENGTH).map((_, i) => 0xa0 + (i % 16));
 
 /** EIP-8141 §Data Efficiency: the 258-byte basic ETH transfer. */
 export function basicTransfer(): FrameTx {
@@ -148,6 +151,12 @@ function build(): Example[] {
     ],
   });
 
+  // Example 1d: stay on the default code, but answer to a leanSPHINCS key from now on.
+  const setKey = tx({
+    nonce: 14n,
+    frames: [secp256k1ProofFrame(DEMO_SENDER), leansphincsProofFrame(LEAN_PK), selfVerify(), setKeyFrame(LEANSPHINCS_VERIFIER, LEAN_PK)],
+  });
+
   const starkClaim = claimBytes(pad32(hexToBytes('0x5052304752414d')), new Uint8Array(32).fill(0xc4));
   const pqStark = tx({
     nonce: 11n,
@@ -215,7 +224,7 @@ function build(): Example[] {
       id: 'deploy',
       title: 'Deploy the account first (Example 1b)',
       blurb:
-        'A DEFAULT frame calls a factory to deploy the sender\'s code before validation. The proof frame still comes first: it runs before the account exists, so its verifier is a protocol verifier, not the new account. Note the state budget: code deposit is state gas, declared separately from execution gas. Valid, and 397 bytes as the EIP computes, but with these budgets the prefix exceeds MAX_VERIFY_GAS.',
+        'A DEFAULT frame calls a factory to deploy the sender\'s code before validation. The proof frame still comes first: it runs before the account exists, so its verifier is a protocol verifier, not the new account. Note the state budget: code deposit is state gas, declared separately from execution gas. Valid, and 397 bytes as the EIP computes, but the public mempool does not admit deployment before the sender approves.',
       privateOnly: true,
       hex: sign(withDeploy()),
     },
@@ -230,21 +239,29 @@ function build(): Example[] {
       id: 'sponsored',
       title: 'Sponsored transaction (Example 3)',
       blurb:
-        'The sender approves execution only (flags 0x2); a second VERIFY frame targets the sponsor, which approves payment (flags 0x1). Here the sponsor is an account without code, so it needs its own secp256k1 proof frame. After the prefix: the user pays the sponsor in tokens, makes the call, and the sponsor runs a post-op.',
+        'The sender approves execution only (flags 0x2); a second VERIFY frame targets the sponsor, which approves payment (flags 0x1). Here the sponsor is an account without code, so it needs its own secp256k1 proof frame. Then the user pays the sponsor in tokens, makes the call, and the sponsor runs a post-op. Valid, but the public mempool only admits senders that pay for themselves.',
+      privateOnly: true,
       hex: sign(sponsored),
     },
     {
       id: 'migrate-pq',
       title: 'Move an account to a post-quantum wallet (Example 1c)',
       blurb:
-        'Frame 3 is the set-delegate operation: it permanently turns the account\'s ECDSA key off and delegates to a wallet. Frame 4 already runs that wallet, which stores the new leanSPHINCS key after testing the claim of frame 1 with HASCLAIM. The two form an atomic batch, so a failed setup undoes the delegation. The leanSPHINCS signature here is a placeholder of the right length.',
+        'Frame 3 is the set-delegate operation: it turns the account\'s ECDSA key off and delegates to a wallet. Frame 4 already runs that wallet, which stores the new leanSPHINCS key after testing the claim of frame 1 with HASCLAIM. The two form an atomic batch, so a failed setup undoes the delegation. The leanSPHINCS signature here is a placeholder of the right length.',
       hex: sign(migrate),
+    },
+    {
+      id: 'set-key',
+      title: 'Move an account to a post-quantum key, no wallet (Example 1d)',
+      blurb:
+        'Frame 3 is the set-key operation of the default code. It tests the claims of frames 0 and 1, turns the ECDSA key off for good, and stores LEANSPHINCS_VERIFIER and the new 40-byte key in the account\'s own storage. Later transactions need only a proof of that key. The leanSPHINCS claim signs the 40-byte signature hash; its signature here is a placeholder of the right length.',
+      hex: sign(setKey),
     },
     {
       id: 'pq-stark',
       title: 'Post-quantum account with an application proof (Example 4)',
       blurb:
-        'Two proof frames: a leanSPHINCS signature over the signature hash, and a STARK checked by a contract verifier whose key names the proven program and whose msg commits to the public inputs. The application calls HASCLAIM and never sees the STARK. Valid, but the contract verifier needs far more than MAX_VERIFY_GAS, so this never travels the public mempool.',
+        'Two proof frames: a leanSPHINCS signature over the signature hash, and a STARK checked by a contract verifier whose key names the proven program and whose msg commits to the public inputs. The application calls HASCLAIM and never sees the STARK. Valid, but the public mempool admits protocol verifiers only, so this never travels it.',
       privateOnly: true,
       hex: unsigned(pqStark),
     },
@@ -252,7 +269,7 @@ function build(): Example[] {
       id: 'expiry',
       title: 'With an expiry deadline',
       blurb:
-        'An expiry verifier frame: a VERIFY frame targeting the expiry verifier contract with an 8-byte deadline. It is the only place validation may read the block timestamp, and it must be the first frame after the proof frames.',
+        'An expiry verifier frame: a VERIFY frame targeting the expiry verifier contract with an 8-byte deadline. It is the only time dependency the public mempool admits, and it sits between the proof frames and the sender\'s VERIFY frame.',
       hex: sign(expiring),
     },
     {

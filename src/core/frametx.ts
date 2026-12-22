@@ -16,7 +16,7 @@
  */
 import { bytesToBigint, bytesToHex, concatBytes } from './bytes';
 import { decodeRlpExact, encodeBytes, encodeList, encodeUint, type RlpItem, type Span } from './rlp';
-import { CONSTANTS as C, MODE, MODE_NAMES, SCOPE_NAMES, ATOMIC_BATCH_FLAG } from './specs';
+import { CONSTANTS as C, MODE, MODE_NAMES, SCOPE_NAMES, ATOMIC_BATCH_FLAG, ELIDED_FLAG } from './specs';
 
 export interface FrameLimits {
   execution: bigint;
@@ -106,19 +106,15 @@ export function resolveClaim(data: Uint8Array, sigHash40: Uint8Array): Uint8Arra
 
 // ---------- encode ----------
 
-export function encodeFrameWithData(f: Frame, encodedData: Uint8Array): Uint8Array {
+export function encodeFrame(f: Frame): Uint8Array {
   return encodeList([
     encodeUint(f.mode),
     encodeUint(f.flags),
     encodeBytes(f.target ?? new Uint8Array(0)),
     encodeList([encodeUint(f.limits.execution), encodeUint(f.limits.state)]),
     encodeUint(f.value),
-    encodedData,
+    encodeBytes(f.data),
   ]);
-}
-
-export function encodeFrame(f: Frame): Uint8Array {
-  return encodeFrameWithData(f, encodeBytes(f.data));
 }
 
 /** The RLP payload, given each frame already encoded (lets the signature hash swap in elided frames). */
@@ -196,6 +192,7 @@ function knownAddress(a: Uint8Array): string | undefined {
   if (h === C.LEANSPHINCS_VERIFIER) return 'LEANSPHINCS_VERIFIER';
   if (h === C.EXPIRY_VERIFIER) return 'EXPIRY_VERIFIER';
   if (h === C.ENTRY_POINT) return 'ENTRY_POINT';
+  if (h === C.DEFAULT_ACCOUNT) return 'DEFAULT_ACCOUNT';
   return undefined;
 }
 
@@ -205,7 +202,8 @@ export function describeFlags(mode: number, flags: number): string {
   const scope = flags & 0x3;
   if (scope) parts.push(`may APPROVE ${SCOPE_NAMES[scope]}`);
   if (flags & ATOMIC_BATCH_FLAG) parts.push('ATOMIC_BATCH');
-  if (flags & ~0x7) parts.push('reserved bits set');
+  if (flags & ELIDED_FLAG) parts.push('ELIDED_FLAG: exists only in the signature-hash preimage, invalid in a transaction');
+  if (flags & ~(0x7 | ELIDED_FLAG)) parts.push('reserved bits set');
   if (mode === MODE.PROOF) parts.push('must be 0 in a proof frame');
   return parts.join(' + ');
 }
@@ -234,7 +232,7 @@ function dataChildren(f: Frame, path: string, payloadStart: number): FieldNode[]
         label: 'proof',
         span: at(c.length, f.data.length),
         value: `${c.proof.length} bytes`,
-        note: 'elided from the signature hash; only its length is signed',
+        note: 'elided from the signature hash and the transaction hash; only its length is signed',
       });
     return nodes;
   }

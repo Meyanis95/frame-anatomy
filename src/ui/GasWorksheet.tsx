@@ -127,9 +127,14 @@ export function GasMath({ tx, evaluation, onPath }: GasProps) {
       <Row label="sum of limits.state" value={fmt(g.sumState)} note="EIP-8037 state gas, declared per frame, never mixed with execution" />
       <Row label="standard_gas_limit" value={fmt(g.standardGasLimit)} strong />
 
-      <Heading>calldata floor · every encoded frame byte at 64 gas</Heading>
-      <Row label="content_bytes" value={fmt(g.contentBytes)} note="sum of len(rlp(frame)): targets, limits and values count, not just data" />
-      <Row label="calldata_floor_gas" value={fmt(g.calldataFloorGas)} note="9,000 + 64 x content_bytes" strong />
+      <Heading>calldata floor · every encoded frame byte at 64 gas, protocol-verifier proofs at 48</Heading>
+      <Row label="encoded frame bytes" value={fmt(g.contentBytes)} note="sum of len(rlp(frame)): targets, limits and values count, not just data" />
+      <Row
+        label="of which protocol-verifier proof bytes"
+        value={fmt(g.proofFloorBytes)}
+        note="48 each: the verifier accepts one length and only a valid proof, so they cannot carry arbitrary data"
+      />
+      <Row label="calldata_floor_gas" value={fmt(g.calldataFloorGas)} note={`9,000 + 64 x ${fmt(g.contentBytes - g.proofFloorBytes)} + 48 x ${fmt(g.proofFloorBytes)}`} strong />
 
       <div className="mt-4">
         <Row
@@ -141,8 +146,14 @@ export function GasMath({ tx, evaluation, onPath }: GasProps) {
         <Row
           label="EIP-7825 cap: max(intrinsic + sum execution, floor)"
           value={fmt(g.executionCapTerm)}
-          note={g.withinTxMaxGas ? `within ${fmt(C.TX_MAX_GAS_LIMIT)}; state gas is outside the cap` : `over ${fmt(C.TX_MAX_GAS_LIMIT)}: invalid`}
+          note={g.withinTxMaxGas ? `within ${fmt(C.TX_MAX_GAS_LIMIT)}; state gas is outside this cap` : `over ${fmt(C.TX_MAX_GAS_LIMIT)}: invalid`}
           warn={!g.withinTxMaxGas}
+        />
+        <Row
+          label="EIP-8037 cap: max_gas"
+          value={fmt(g.maxGas)}
+          note={g.withinTxMaxTotalGas ? `within ${fmt(C.TX_MAX_TOTAL_GAS_LIMIT)}; this one includes state gas` : `over ${fmt(C.TX_MAX_TOTAL_GAS_LIMIT)}: invalid`}
+          warn={!g.withinTxMaxTotalGas}
         />
         <Row label="block reservation: execution / state" value={`${fmt(g.executionReservation)} / ${fmt(g.stateReservation)}`} note="exact per dimension" />
       </div>
@@ -184,12 +195,12 @@ export function FeeBudgetView({ tx, evaluation }: GasProps) {
 
 export function MempoolBudgets({ tx, evaluation }: GasProps) {
   const prefix = evaluation.prefix;
-  if (!prefix) return <div className="text-faint">no recognized validation prefix, so the mempool budgets do not apply.</div>;
+  if (!prefix) return <div className="text-faint">the frames do not start with the admitted prefix, so the mempool budgets do not apply.</div>;
   const prefixFrames = tx.frames.slice(0, prefix.endIndex + 1);
   return (
     <div>
       <Budget
-        label={`sum of limits.execution over the prefix (frames 0..${prefix.endIndex}, proof frames included)`}
+        label={`sum of limits.execution over the prefix (frames 0..${prefix.endIndex}, proof and expiry frames included)`}
         used={prefixFrames.reduce((s, f) => s + f.limits.execution, 0n)}
         cap={evaluation.params.maxVerifyGas}
         capLabel="MAX_VERIFY_GAS (node policy)"
