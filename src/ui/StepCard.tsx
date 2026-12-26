@@ -398,6 +398,7 @@ function MempoolView({ decoded, evaluation, mempoolControls, onPath }: ViewProps
   const slots = [
     { label: 'PROOF frames', blurb: 'any number, protocol verifiers only', on: prefix !== null && evaluation.proofs.every((p) => p.kind !== 'contract') },
     { label: 'expiry verifier', blurb: 'optional deadline', on: prefix !== null },
+    { label: 'deploy frame', blurb: 'optional: the sender creates its own account', on: prefix !== null },
     { label: 'VERIFY · flags 0x3 · tx.sender', blurb: 'the sender approves execution and payment', on: prefix !== null },
   ];
   return (
@@ -414,7 +415,7 @@ function MempoolView({ decoded, evaluation, mempoolControls, onPath }: ViewProps
           </div>
         ))}
       </div>
-      <div className="text-faint mt-1">not admitted: deployment before approval, a separate payer, contract verifiers.</div>
+      <div className="text-faint mt-1">not admitted: any other deployment before approval, a separate payer, contract verifiers.</div>
       {!prefix && <div className="text-warn mt-2">{evaluation.prefixReason}.</div>}
       <Heading>this transaction</Heading>
       <div className="flex items-center gap-1 flex-wrap" onMouseLeave={() => onPath(null)}>

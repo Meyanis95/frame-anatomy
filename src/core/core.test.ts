@@ -5,9 +5,9 @@ import { claimBytes, DEMO_KEYS, DEMO_SENDER, DEMO_SPONSOR, expiryFrame, frame, l
 import { claimLength, ClaimError, decodeFrameTx, FrameTxDecodeError, rawFrameTx, resolveClaim } from './frametx';
 import { feeBudget, gasBreakdown } from './gas';
 import { payloadHash, sigHash, sigHash40, txHash } from './hashes';
-import { evaluate, recognizePrefix } from './rules';
+import { deployedAddress, evaluate, recognizePrefix } from './rules';
 import { scanBytecode } from './scan';
-import { ELIDED_FLAG, MODE } from './specs';
+import { CONSTANTS, ELIDED_FLAG, MODE } from './specs';
 import { leftPad32, SECP256K1_VERIFIER, secp256k1Verifier } from './verifiers';
 
 const A = (b: number): Uint8Array => new Uint8Array(20).fill(b);
@@ -230,7 +230,27 @@ describe('public mempool prefix', () => {
     expect(shape([proof, selfVerify(), call])).toBe('ok @1');
     expect(shape([proof, proof, expiryFrame(1n), selfVerify(), call])).toBe('ok @3');
   });
-  it('no deployment before approval, no separate payer', () => {
+  it('a deploy frame is admitted when it creates tx.sender through the EIP-7997 factory', () => {
+    const data = concatBytes(new Uint8Array(32).fill(7), hexToBytes('0x600a600c5f39600a5ff3'));
+    const sender = deployedAddress(data)!;
+    const factory = hexToBytes(CONSTANTS.FACTORY_ADDRESS);
+    const own = frame({ mode: MODE.DEFAULT, target: factory, limits: limits(40_000n), data });
+    const at = (frames: ReturnType<typeof frame>[], nonce = 0n) => ({ ...tx({ frames }), sender, nonce });
+    const ok = recognizePrefix(at([proof, expiryFrame(1n), own, selfVerify(), call]));
+    expect('prefix' in ok && [ok.prefix.deployIndex, ok.prefix.verifyIndex]).toEqual([2, 3]);
+    // wrong order, another sender, non-zero flags, another target, two deploy frames
+    expect('reason' in recognizePrefix(at([proof, own, expiryFrame(1n), selfVerify()]))).toBe(true);
+    expect('reason' in recognizePrefix(tx({ frames: [proof, own, selfVerify()] }))).toBe(true);
+    expect('reason' in recognizePrefix(at([proof, { ...own, flags: 0x4 }, selfVerify()]))).toBe(true);
+    expect('reason' in recognizePrefix(at([proof, { ...own, target: A(0x66) }, selfVerify()]))).toBe(true);
+    expect('reason' in recognizePrefix(at([proof, own, own, selfVerify()]))).toBe(true);
+    const failing = (t: ReturnType<typeof at>) => evaluate(t).rows.filter((r) => r.status === 'fail' && r.group === 'mempool').map((r) => r.id);
+    expect(failing(at([own, selfVerify()]))).toEqual([]);
+    expect(failing(at([own, selfVerify()], 1n))).toEqual(['deploy-nonce']);
+    expect(failing(at([{ ...own, limits: limits(100_001n) }, selfVerify()]))).toEqual(['max-verify-gas']);
+    expect(evaluate(at([own, selfVerify()])).rows.some((r) => r.id === 'deploy-0' && r.status === 'stateful')).toBe(true);
+  });
+  it('no other deployment before approval, no separate payer', () => {
     expect(shape([proof, deploy, selfVerify()])).toBe('none');
     expect(shape([proof, onlyVerify(), pay(A(0x44)), call])).toBe('none');
     expect(shape([proof, call])).toBe('none');
@@ -303,6 +323,10 @@ describe('bytecode scan', () => {
     expect(names('0x6042' + '7f' + '42'.repeat(32) + '5afa' + '00')).toEqual(['STATICCALL']);
     expect(names('0x5af1')).toEqual(['GAS', 'CALL']);
     expect(names('0x5a00')).toEqual(['GAS']);
+  });
+  it('deploy frame initcode: not static, but no CREATE, CREATE2 or SELFDESTRUCT', () => {
+    const r = scanBytecode(hexToBytes('0x55a05d5afaf0f5fff142'), 'deploy');
+    expect(r.findings.map((f) => f.name)).toEqual(['STATICCALL', 'CREATE', 'CREATE2', 'SELFDESTRUCT', 'CALL', 'TIMESTAMP']);
   });
   it('validation: no calls into other contracts, no EXTCODE*, no state changes', () => {
     const r = scanBytecode(hexToBytes('0x3bf455ff54'), 'validation');

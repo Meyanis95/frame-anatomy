@@ -4,6 +4,8 @@
  *  - 'validation': code the sender's VERIFY frame runs in a public-mempool
  *    transaction (§Mempool, Validation Prefix). Policy, not consensus, except
  *    for state changes, which the STATICCALL of any VERIFY frame forbids.
+ *  - 'deploy': the initcode of a deploy frame in a public-mempool
+ *    transaction. The same policy, except that it is not static.
  *  - 'pure': a contract verifier called by a PROOF frame (§Pure Context).
  *    This one is consensus: a hit that executes is an exceptional halt, the
  *    claim does not hold, and the transaction is invalid.
@@ -13,7 +15,7 @@
  * is a good sign, never a proof; simulation on a node has the final word.
  */
 
-export type ScanContext = 'validation' | 'pure';
+export type ScanContext = 'validation' | 'deploy' | 'pure';
 export type Severity = 'banned' | 'conditional';
 
 export interface OpcodeFinding {
@@ -66,6 +68,16 @@ const VALIDATION: Table = {
   0xf5: ban('CREATE2', STATIC),
   0xfa: cond('STATICCALL', 'allowed only to a precompile permitted in the pure context'),
   0xff: ban('SELFDESTRUCT', STATIC),
+};
+
+/** Initcode of a deploy frame: the VERIFY frame rules, but not static, and no CREATE, CREATE2 or SELFDESTRUCT. */
+const NOT_IN_INITCODE = 'the initcode of a deploy frame must not execute this';
+const NOT_STATIC = [0x55, 0x5d, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4];
+const DEPLOY: Table = {
+  ...Object.fromEntries(Object.entries(VALIDATION).filter(([op]) => !NOT_STATIC.includes(Number(op)))),
+  0xf0: ban('CREATE', NOT_IN_INITCODE),
+  0xf5: ban('CREATE2', NOT_IN_INITCODE),
+  0xff: ban('SELFDESTRUCT', NOT_IN_INITCODE),
 };
 
 const CTX = 'reads the call context, another account, the chain, the block or the transaction: exceptional halt in the pure context';
@@ -122,7 +134,7 @@ export interface ScanResult {
 }
 
 export function scanBytecode(code: Uint8Array, context: ScanContext): ScanResult {
-  const table = context === 'pure' ? PURE : VALIDATION;
+  const table = context === 'pure' ? PURE : context === 'deploy' ? DEPLOY : VALIDATION;
   const findings: OpcodeFinding[] = [];
   const notes: string[] = [];
   if (code.length >= 3 && code[0] === 0xef && code[1] === 0x01 && (code[2] === 0x00 || code[2] === 0x01))
@@ -139,7 +151,7 @@ export function scanBytecode(code: Uint8Array, context: ScanContext): ScanResult
     if (hit) {
       // GAS immediately followed by STATICCALL is the ordinary way to forward gas to a precompile.
       const next = code[pc + 1];
-      const gasBeforeCall = context === 'validation' && op === 0x5a && next === 0xfa;
+      const gasBeforeCall = context !== 'pure' && op === 0x5a && next === 0xfa;
       if (!gasBeforeCall) findings.push({ offset: pc, opcode: op, ...hit });
     }
     if (op >= 0x60 && op <= 0x7f) pc += op - 0x5f; // PUSH1..PUSH32 operand

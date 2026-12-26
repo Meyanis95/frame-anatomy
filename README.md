@@ -8,7 +8,7 @@ Paste a raw transaction and see what each byte means, which rules it passes or f
 
 The EIP is a draft that changes often. This tool implements exactly one version of it:
 
-**EIP-8141 at commit [`19ca3ab`](https://github.com/ethereum/EIPs/blob/19ca3abf6cd6c1ded15cc53ac2dfc9f414987ab0/EIPS/eip-8141.md) (2026-12-21).**
+**EIP-8141 at commit [`ab15ef2`](https://github.com/ethereum/EIPs/blob/ab15ef231550cb202792fa99e16e821ba10fbc7b/EIPS/eip-8141.md) (2026-12-24).**
 
 Transactions built for other versions may not decode, or may be judged differently. The pin, and every constant, lives in `src/core/specs.ts`. Nothing here depends on a client implementation or on any other EIP's draft text.
 
@@ -34,11 +34,11 @@ One screen, one stepper. The raw bytes stay on the left; the right side walks th
 5. **Frames.** Frame by frame, with the two switches `sender_approved` and `payer`, atomic batches, the default-code operations (set-delegate, set-key, vouch), and where the validation prefix ends.
 6. **Gas and fees.** Intrinsic gas term by term, both gas dimensions, the calldata floor with its lower rate for protocol-verifier proofs, the EIP-7825 and EIP-8037 caps, and the single `max_fee` budget once you enter base fees.
 7. **Transaction hash.** It is the signature hash, so same-length proofs can be swapped without changing it; the payload hash names the exact bytes between peers.
-8. **Verdict.** Public-mempool policy, which admits only senders that approve and pay in one frame (kept apart from consensus: failing it means not propagated, not invalid), what only a node can check, and every rule in one list.
+8. **Verdict.** Public-mempool policy, which admits only senders that approve and pay in one frame, optionally deploying their own account first (kept apart from consensus: failing it means not propagated, not invalid), what only a node can check, and every rule in one list.
 
 A transaction that breaks a consensus rule stops the walk at the step where a node would reject it. The gallery has the EIP's own examples as real, signed bytes, and a set of transactions that each break exactly one rule.
 
-Two tools sit outside the walk: **edit the transaction** (paste bytes, or a form that re-encodes on every edit, with public demo keys that re-sign) and **bytecode scan** (static scan of pasted runtime code against what the public mempool allows in the sender's `VERIFY` frame, or the pure context a contract verifier runs in).
+Two tools sit outside the walk: **edit the transaction** (paste bytes, or a form that re-encodes on every edit, with public demo keys that re-sign) and **bytecode scan** (static scan of pasted runtime code against what the public mempool allows in the sender's `VERIFY` frame or in the initcode of a deploy frame, or the pure context a contract verifier runs in).
 
 Steps are deep-linkable: `#example=sponsored&step=frames.3`.
 
@@ -62,7 +62,7 @@ A frame transaction's validity depends on chain state and on running account cod
 ```bash
 pnpm install
 pnpm dev      # dev server
-pnpm test     # 201 tests
+pnpm test     # 203 tests
 pnpm build    # typecheck + static build in dist/
 ```
 

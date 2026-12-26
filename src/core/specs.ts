@@ -7,11 +7,11 @@
 export const SPEC_PIN = {
   eip: 'EIP-8141',
   title: 'Frame Transaction (type 0x06)',
-  commit: '19ca3abf6cd6c1ded15cc53ac2dfc9f414987ab0',
-  short: '19ca3ab',
-  date: '2026-12-21',
+  commit: 'ab15ef231550cb202792fa99e16e821ba10fbc7b',
+  short: 'ab15ef2',
+  date: '2026-12-24',
   status: 'Draft',
-  url: 'https://github.com/ethereum/EIPs/blob/19ca3abf6cd6c1ded15cc53ac2dfc9f414987ab0/EIPS/eip-8141.md',
+  url: 'https://github.com/ethereum/EIPs/blob/ab15ef231550cb202792fa99e16e821ba10fbc7b/EIPS/eip-8141.md',
 } as const;
 
 /** Link to a section of the pinned text (GitHub heading anchors). */
@@ -40,6 +40,8 @@ export const CONSTANTS = {
   SET_DELEGATE_DATA_LENGTH: 21,
   /** provisional devnet assignment; stands for the default code, holds no code */
   DEFAULT_ACCOUNT: '0x0000000000000000000000000000000000008141',
+  /** EIP-7997 deterministic CREATE2 factory: the target of a deploy frame */
+  FACTORY_ADDRESS: '0x4e59b44847b379578588920ca78fbf26c0b4956c',
   SET_KEY_SELECTOR: 0x01,
   /** SET_KEY_SELECTOR || verifier (20) || key (32..64) */
   SET_KEY_DATA_MIN_LENGTH: 53,

@@ -43,7 +43,7 @@ const addr = (h: string): Uint8Array => hexToBytes(h);
 const DEST = addr('0x00000000000000000000000000000000000d057a');
 const TOKEN = addr('0x00000000000000000000000000000000000070ce');
 const DEX = addr('0x0000000000000000000000000000000000000de4');
-const FACTORY = addr('0x00000000000000000000000000000000000fac70');
+const FACTORY = addr(C.FACTORY_ADDRESS);
 const WALLET_IMPL = addr('0x00000000000000000000000000000000000a11e7');
 const STARK_VERIFIER = addr('0x0000000000000000000000000000000000057a4c');
 const APP = addr('0x0000000000000000000000000000000000000a99');
@@ -224,7 +224,7 @@ function build(): Example[] {
       id: 'deploy',
       title: 'Deploy the account first (Example 1b)',
       blurb:
-        'A DEFAULT frame calls a factory to deploy the sender\'s code before validation. The proof frame still comes first: it runs before the account exists, so its verifier is a protocol verifier, not the new account. Note the state budget: code deposit is state gas, declared separately from execution gas. Valid, and 397 bytes as the EIP computes, but the public mempool does not admit deployment before the sender approves.',
+        'A DEFAULT frame calls a factory to deploy the sender\'s code before validation. The proof frame still comes first: it runs before the account exists, so its verifier is a protocol verifier, not the new account. Note the state budget: code deposit is state gas, declared separately from execution gas. Valid, and 397 bytes as the EIP computes. The public mempool admits a deploy frame only if its salt and initcode create tx.sender and the whole prefix fits the validation gas limits; this one carries placeholder data and declares more gas than that.',
       privateOnly: true,
       hex: sign(withDeploy()),
     },

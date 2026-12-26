@@ -193,6 +193,7 @@ function knownAddress(a: Uint8Array): string | undefined {
   if (h === C.EXPIRY_VERIFIER) return 'EXPIRY_VERIFIER';
   if (h === C.ENTRY_POINT) return 'ENTRY_POINT';
   if (h === C.DEFAULT_ACCOUNT) return 'DEFAULT_ACCOUNT';
+  if (h === C.FACTORY_ADDRESS) return 'FACTORY_ADDRESS (EIP-7997)';
   return undefined;
 }
 

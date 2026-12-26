@@ -13,10 +13,10 @@
  * 'mempool' is public-mempool policy (§Mempool): failing it makes a
  * transaction non-propagatable, not invalid.
  */
-import { bytesEqual, bytesToBigint, bytesToHex } from './bytes';
+import { bytesEqual, bytesToBigint, bytesToHex, concatBytes, hexToBytes } from './bytes';
 import { resolvedTarget, type Frame, type FrameTx } from './frametx';
 import { feeBudget, gasBreakdown, type FeeBudget, type GasBreakdown } from './gas';
-import { computeHashes, type Hashes } from './hashes';
+import { computeHashes, keccak256, type Hashes } from './hashes';
 import {
   APPROVE_EXECUTION,
   APPROVE_PAYMENT,
@@ -58,12 +58,15 @@ export const DEFAULT_PARAMS: EvalParams = { maxVerifyGas: C.MAX_VERIFY_GAS, base
 
 /**
  * The one validation prefix the public mempool admits (§Structural Rules):
- * proof frames, an optional expiry verifier frame, then one VERIFY frame in
- * which the sender approves both execution and payment.
+ * proof frames, an optional expiry verifier frame, an optional deploy frame
+ * that creates tx.sender, then one VERIFY frame in which the sender approves
+ * both execution and payment.
  */
 export interface ValidationPrefix {
   proofIndices: number[];
   expiryIndex: number | null;
+  /** the deploy frame: a DEFAULT frame calling the EIP-7997 factory to create tx.sender */
+  deployIndex: number | null;
   /** the sender's VERIFY frame with flags 0x3: it sets sender_approved and payer */
   verifyIndex: number;
   /** last frame of the prefix (the sender's VERIFY frame); frames after it are the execution body */
@@ -94,6 +97,30 @@ export const isExpiryFrame = (f: Frame): boolean =>
   f.mode === MODE.VERIFY && f.target !== null && bytesEqual(f.target, EXPIRY_VERIFIER);
 export const targetsSender = (tx: FrameTx, f: Frame): boolean => f.target === null || bytesEqual(f.target, tx.sender);
 
+const FACTORY = hexToBytes(C.FACTORY_ADDRESS);
+
+/** The address the EIP-7997 factory creates from data = salt (32 bytes) || initcode, or null if data is too short. */
+export function deployedAddress(data: Uint8Array): Uint8Array | null {
+  if (data.length < 32) return null;
+  return keccak256(concatBytes(new Uint8Array([0xff]), FACTORY, data.subarray(0, 32), keccak256(data.subarray(32)))).subarray(12);
+}
+
+/**
+ * Why a frame is not a deploy frame (§Structural Rules), or null if it is one:
+ * a DEFAULT frame with zero flags targeting the EIP-7997 factory, whose
+ * salt || initcode creates tx.sender.
+ */
+export function deployFrameProblem(tx: FrameTx, f: Frame): string | null {
+  if (f.mode !== MODE.DEFAULT) return 'it is not a DEFAULT frame';
+  if (f.target === null || !bytesEqual(f.target, FACTORY)) return `it does not target the EIP-7997 factory at ${C.FACTORY_ADDRESS}`;
+  if (f.flags !== 0) return `its flags are 0x${f.flags.toString(16)}, not zero`;
+  const created = deployedAddress(f.data);
+  if (!created) return 'its data is shorter than a 32-byte salt';
+  if (!bytesEqual(created, tx.sender)) return `its salt and initcode create ${bytesToHex(created)}, not tx.sender`;
+  return null;
+}
+export const isDeployFrame = (tx: FrameTx, f: Frame): boolean => deployFrameProblem(tx, f) === null;
+
 export type DefaultCodeOp = 'set-delegate' | 'set-key' | 'vouch';
 const OP_BY_SELECTOR: Record<number, DefaultCodeOp> = {
   [C.SET_DELEGATE_SELECTOR]: 'set-delegate',
@@ -117,7 +144,7 @@ export function frameSpecies(tx: FrameTx, f: Frame): string {
   if (isExpiryFrame(f)) return 'expiry verifier';
   if (f.mode === MODE.VERIFY) return ['verify (no scope)', 'approves payment', 'approves execution', 'approves execution + payment'][scopeOf(f)]!;
   if (f.mode === MODE.SENDER) return defaultCodeOp(tx, f) ?? 'call as sender';
-  if (f.mode === MODE.DEFAULT) return 'call';
+  if (f.mode === MODE.DEFAULT) return isDeployFrame(tx, f) ? 'deploy' : 'call';
   return 'invalid mode';
 }
 
@@ -130,10 +157,16 @@ export function recognizePrefix(tx: FrameTx): { prefix: ValidationPrefix } | { r
   while (i < fr.length && fr[i]!.mode === MODE.PROOF) proofIndices.push(i++);
   let expiryIndex: number | null = null;
   if (i < fr.length && isExpiryFrame(fr[i]!)) expiryIndex = i++;
+  let deployIndex: number | null = null;
+  if (i < fr.length && fr[i]!.mode === MODE.DEFAULT) {
+    const problem = deployFrameProblem(tx, fr[i]!);
+    if (problem)
+      return { reason: `frame ${i} is a DEFAULT frame before the sender has approved, and not a deploy frame: ${problem}. Only a frame in which the sender creates its own account through the EIP-7997 factory is admitted there` };
+    deployIndex = i++;
+  }
   const v = fr[i];
-  if (!v) return { reason: 'there is no frame left after the proof / expiry frames for the sender to approve in' };
-  if (v.mode === MODE.DEFAULT)
-    return { reason: `frame ${i} is a DEFAULT frame before the sender has approved: deployment during validation is not admitted` };
+  if (!v) return { reason: 'there is no frame left after the proof / expiry / deploy frames for the sender to approve in' };
+  if (v.mode === MODE.DEFAULT) return { reason: `frame ${i} is a second DEFAULT frame before the sender has approved` };
   if (v.mode !== MODE.VERIFY)
     return { reason: `frame ${i} is ${MODE_NAMES[v.mode] ?? 'an invalid mode'} where the prefix needs the sender's VERIFY frame` };
   if (isExpiryFrame(v)) return { reason: `frame ${i} is a second expiry verifier frame` };
@@ -142,7 +175,7 @@ export function recognizePrefix(tx: FrameTx): { prefix: ValidationPrefix } | { r
   if (v.flags !== APPROVE_SCOPE_MASK)
     return { reason: `frame ${i} is a VERIFY frame with flags 0x${v.flags.toString(16)}; the sender must approve execution and payment in one frame (flags 0x3)` };
   if (!targetsSender(tx, v)) return { reason: `frame ${i} has flags 0x3 but does not target tx.sender` };
-  return { prefix: { proofIndices, expiryIndex, verifyIndex: i, endIndex: i } };
+  return { prefix: { proofIndices, expiryIndex, deployIndex, verifyIndex: i, endIndex: i } };
 }
 
 // ---------- evaluation ----------
@@ -286,13 +319,13 @@ export function evaluate(tx: FrameTx, params: EvalParams = DEFAULT_PARAMS): Eval
       `required_max_fee = max_gas (${fmt(gas.maxGas)}) x base fee + blob_gas (${fmt(gas.blobGas)}) x blob base fee = ${fmt(fee.requiredMaxFee)} wei. max_fee is one budget for execution, state and blob gas; below this the transaction is invalid in that block.`);
 
   // ---- mempool (§Mempool) ----
-  const SHAPE_TITLE = "prefix is proof frames, an optional expiry frame, then the sender's VERIFY frame (flags 0x3)";
+  const SHAPE_TITLE = "prefix is proof frames, an optional expiry frame, an optional deploy frame, then the sender's VERIFY frame (flags 0x3)";
   if (prefix) {
     add('mempool', 'prefix-shape', SHAPE_TITLE, 'structural-rules', 'pass',
-      `${prefix.proofIndices.length} proof(s)${prefix.expiryIndex !== null ? ' + expiry' : ''} + frame ${prefix.verifyIndex}`);
+      `${prefix.proofIndices.length} proof(s)${prefix.expiryIndex !== null ? ' + expiry' : ''}${prefix.deployIndex !== null ? ' + deploy' : ''} + frame ${prefix.verifyIndex}`);
   } else {
     add('mempool', 'prefix-shape', SHAPE_TITLE, 'structural-rules', 'fail', undefined,
-      `${'reason' in recognized ? recognized.reason : ''}. The public mempool admits only transactions in which the sender approves both execution and payment in one frame: no deployment before approval, no separate payer. Anything else can still be valid, but only reaches a block through a local or private mempool, or a builder.`);
+      `${'reason' in recognized ? recognized.reason : ''}. The public mempool admits only transactions in which the sender approves both execution and payment in one frame, with no separate payer; the only deployment admitted before approval is the sender creating its own account. Anything else can still be valid, but only reaches a block through a local or private mempool, or a builder.`);
   }
   if (proofs.length > 0) {
     const foreign = proofs.find((p) => p.kind === 'contract');
@@ -303,11 +336,14 @@ export function evaluate(tx: FrameTx, params: EvalParams = DEFAULT_PARAMS): Eval
     const idx = Array.from({ length: prefix.endIndex + 1 }, (_, i) => i);
     const exec = idx.reduce((s, i) => s + fr[i]!.limits.execution, 0n);
     const state = idx.reduce((s, i) => s + fr[i]!.limits.state, 0n);
-    check('mempool', 'max-verify-gas', 'sum of execution limits across the prefix (proof and expiry frames included) <= MAX_VERIFY_GAS', 'structural-rules', exec <= params.maxVerifyGas,
+    check('mempool', 'max-verify-gas', 'sum of execution limits across the prefix (proof, expiry and deploy frames included) <= MAX_VERIFY_GAS', 'structural-rules', exec <= params.maxVerifyGas,
       `${fmt(exec)} of ${fmt(params.maxVerifyGas)}`,
       'The prefix is what a node simulates for free before admission, so its declared work is capped. Intrinsic gas, including the cost of frame data, does not count.');
     check('mempool', 'max-verify-state-gas', 'sum of state limits across the prefix <= MAX_VERIFY_STATE_GAS', 'structural-rules', state <= C.MAX_VERIFY_STATE_GAS,
       `${fmt(state)} of ${fmt(C.MAX_VERIFY_STATE_GAS)}`);
+    if (prefix.deployIndex !== null)
+      check('mempool', 'deploy-nonce', 'with a deploy frame, nonce is zero', 'validation-prefix', tx.nonce === 0n, tx.nonce.toString(),
+        'The deploy frame creates tx.sender, so this is the first transaction of an account that does not exist yet: its nonce is zero.');
     const late = fr.findIndex((f, i) => i > prefix.endIndex && f.mode === MODE.VERIFY);
     check('mempool', 'no-verify-after', 'no VERIFY frame after the prefix', 'structural-rules', late === -1, undefined,
       `frame ${late} is a VERIFY frame in the execution body: if it reverted, a transaction that already paid would become invalid${late !== -1 && isExpiryFrame(fr[late]!) ? '. An expiry verifier frame belongs between the proof frames and the sender\'s VERIFY frame' : ''}.`);
@@ -393,6 +429,11 @@ export function evaluate(tx: FrameTx, params: EvalParams = DEFAULT_PARAMS): Eval
     }
   }
 
+  if (prefix && prefix.deployIndex !== null) {
+    const d = prefix.deployIndex;
+    add('stateful', `deploy-${d}`, `frame ${d}: the deploy frame creates the sender`, 'validation-prefix', 'stateful', `creates ${sender}`,
+      `mempool rule: a node requires that tx.sender has no code and that the code at FACTORY_ADDRESS (${C.FACTORY_ADDRESS}) is the runtime code EIP-7997 specifies. The frame must succeed. It can install contract code, the default-code delegation of a keyed account or an EIP-7851 delegation, but not an EIP-7702 delegation. The initcode follows the trace rules of the sender's VERIFY frame, except that it is not static: it may write the storage of tx.sender and execute SETSELFDELEGATE. It must not execute CREATE, CREATE2 or SELFDESTRUCT. Anyone can create the account first; that sets its nonce to 1 and invalidates this transaction, which is then sent again without the deploy frame.`);
+  }
   if (prefix) {
     add('stateful', 'trace-rules', "the sender's VERIFY frame obeys the public-mempool trace rules", 'validation-prefix', 'stateful', undefined,
       "mempool rule: a node simulates the prefix against the current head and stops once payer == tx.sender, without running the body. It rejects if the sender's VERIFY frame reads storage outside tx.sender, executes BALANCE, SELFBALANCE or EXTCODE*, reads the block or the fee market, makes any call other than a STATICCALL to a pure-context precompile, uses GAS other than right before such a call, or reads FRAMEPARAM_EXECUTION_GAS_USED. The sender may run the default code, its own code, or a delegation to an existing, non-delegated contract. The bytecode scan flags candidates statically.");

@@ -138,6 +138,7 @@ const ROW_PATHS: Record<string, string> = {
   'fee-range': 'tx.fees',
   'sender-balance': 'tx.fees',
   'pending-slot': 'tx.sender',
+  'deploy-nonce': 'tx.nonce',
 };
 
 /** The field a rule row is about, for highlighting its bytes on hover. */
@@ -410,10 +411,10 @@ export function buildWalk(decoded: DecodedFrameTx, evaluation: Evaluation): Walk
     id: 'verdict.mempool',
     stage: 'verdict',
     title: evaluation.prefix ? 'Public mempool: the sender approves and pays in one frame' : 'Public mempool: not the admitted prefix',
-    text: 'A mempool node simulates the frames up to the payer for free, so it admits one shape only: proofs, an optional deadline, then the sender approving execution and payment. Failing here means not propagated, not invalid.',
+    text: 'A mempool node simulates the frames up to the payer for free, so it admits one shape only: proofs, an optional deadline, an optional frame in which the sender deploys itself, then the sender approving execution and payment. Failing here means not propagated, not invalid.',
     anchor: 'structural-rules',
     marks: evaluation.prefix ? frameMarks(all.filter((i) => i <= evaluation.prefix!.endIndex)) : [],
-    rows: take((r) => r.group === 'mempool' || r.id === 'trace-rules' || r.id === 'sender-balance' || r.id === 'pending-slot'),
+    rows: take((r) => r.group === 'mempool' || r.id.startsWith('deploy-') || r.id === 'trace-rules' || r.id === 'sender-balance' || r.id === 'pending-slot'),
     view: { kind: 'mempool' },
   });
   push({

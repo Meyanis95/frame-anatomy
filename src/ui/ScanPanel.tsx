@@ -1,4 +1,4 @@
-/** Static opcode scan of pasted runtime bytecode, for the two restricted contexts of EIP-8141. */
+/** Static opcode scan of pasted runtime bytecode, for the three restricted contexts of EIP-8141. */
 import { useMemo, useState } from 'react';
 import { hexToBytes } from '../core/bytes';
 import { scanBytecode, type ScanContext, type ScanResult } from '../core/scan';
@@ -9,6 +9,12 @@ const CONTEXTS: { key: ScanContext; label: string; blurb: string }[] = [
     label: "sender's VERIFY frame",
     blurb:
       "code the sender's VERIFY frame runs. Public-mempool policy: a listed opcode gets the transaction rejected by mempool nodes, not by consensus. State changes are the exception: any VERIFY frame is a STATICCALL, so they invalidate the transaction.",
+  },
+  {
+    key: 'deploy',
+    label: 'deploy frame initcode',
+    blurb:
+      "initcode a deploy frame runs to create the sender. Public-mempool policy: the same rules as the sender's VERIFY frame, except that it is not static, so it may write the storage of tx.sender and execute SETSELFDELEGATE. It must not execute CREATE, CREATE2 or SELFDESTRUCT.",
   },
   {
     key: 'pure',
